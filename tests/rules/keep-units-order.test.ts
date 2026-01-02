@@ -1053,4 +1053,105 @@ describe("keep-units-order", () => {
       });
     });
   });
+
+  describe("derived units", () => {
+    it("handles store.map() as derived store", async () => {
+      await invalid({
+        output: dedent`
+          import { createStore } from 'effector'
+
+          export const $base = createStore(0)
+
+          export const $mapped = $base.map(x => x * 2)
+        `,
+        code: dedent`
+          import { createStore } from 'effector'
+
+          export const $mapped = $base.map(x => x * 2)
+          export const $base = createStore(0)
+        `,
+        errors: [
+          {
+            messageId: "incorrectOrder",
+          },
+        ],
+      });
+    });
+
+    it("handles effect.pending as derived store", async () => {
+      await invalid({
+        output: dedent`
+          import { createEffect, createStore } from 'effector'
+
+          export const fetchFx = createEffect()
+
+          export const $data = createStore(null)
+
+          export const $loading = fetchFx.pending
+        `,
+        code: dedent`
+          import { createEffect, createStore } from 'effector'
+
+          export const $loading = fetchFx.pending
+          export const fetchFx = createEffect()
+          export const $data = createStore(null)
+        `,
+        errors: [
+          {
+            messageId: "incorrectOrder",
+          },
+        ],
+      });
+    });
+
+    it("handles multiple derived stores from same base", async () => {
+      await invalid({
+        output: dedent`
+          import { createStore } from 'effector'
+
+          export const $base = createStore(0)
+
+          export const $derived1 = $base.map(x => x * 2)
+          export const $derived2 = $base.map(x => x + 1)
+        `,
+        code: dedent`
+          import { createStore } from 'effector'
+
+          export const $derived1 = $base.map(x => x * 2)
+          export const $derived2 = $base.map(x => x + 1)
+          export const $base = createStore(0)
+        `,
+        errors: [
+          {
+            messageId: "incorrectOrder",
+          },
+        ],
+      });
+    });
+
+    it("handles chained derived stores", async () => {
+      await invalid({
+        output: dedent`
+          import { createStore, combine } from 'effector'
+
+          export const $base = createStore(0)
+
+          export const $combined = combine($base, $derived, (a, b) => a + b)
+          export const $derived = $base.map(x => x * 2)
+        `,
+        code: dedent`
+          import { createStore, combine } from 'effector'
+
+          export const $combined = combine($base, $derived, (a, b) => a + b)
+          export const $derived = $base.map(x => x * 2)
+          export const $base = createStore(0)
+        `,
+        errors: [
+          {
+            messageId: "incorrectOrder",
+          },
+        ],
+      });
+    });
+  });
 });

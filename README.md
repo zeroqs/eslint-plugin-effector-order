@@ -90,23 +90,63 @@ export default [
 
 ## ⚙️ Options
 
-| Option                    | Type       | Default                                                 | Description                                      |
-| ------------------------- | ---------- | ------------------------------------------------------- | ------------------------------------------------ |
-| `order`                   | `string[]` | `['domain', 'events', 'effects', 'stores', 'computed']` | Defines the order of unit groups                 |
-| `emptyLinesBetweenGroups` | `number`   | `1`                                                     | Number of empty lines between groups (0-3)       |
-| `groups`                  | `object`   | See below                                               | Custom group definitions and factory mappings    |
-| `customFactories`         | `object`   | `{}`                                                    | Maps custom factory functions to specific groups |
-| `packages`                | `string[]` | `['effector', 'patronum']`                              | Packages to detect imports from                  |
+| Option                    | Type       | Default                                                 | Description                                                 |
+| ------------------------- | ---------- | ------------------------------------------------------- | ----------------------------------------------------------- |
+| `order`                   | `string[]` | `['domain', 'events', 'effects', 'stores', 'computed']` | Defines the order of unit groups                            |
+| `emptyLinesBetweenGroups` | `number`   | `1`                                                     | Number of empty lines between groups (0-3)                  |
+| `groups`                  | `object`   | See below                                               | Custom group definitions with factories and derived methods |
+| `customFactories`         | `object`   | `{}`                                                    | Maps custom factory functions to specific groups            |
+| `packages`                | `string[]` | `['effector', 'patronum']`                              | Packages to detect imports from                             |
+
+**Group Options:**
+
+Each group in `groups` can have:
+
+- `factories: string[]` — Factory functions that create units of this type (e.g., `['createStore']`)
+- `derivedMethods?: string[]` — Methods and properties that create derived units (e.g., `['stores.map', 'effects.pending']`)
 
 ### Default Groups
 
 ```javascript
 {
-  domain: { factories: ['createDomain'] },
-  events: { factories: ['createEvent'] },
-  effects: { factories: ['createEffect'] },
-  stores: { factories: ['createStore'] },
-  computed: { factories: ['combine', 'or'] },
+  domain: {
+    factories: ['createDomain']
+  },
+  events: {
+    factories: ['createEvent'],
+    derivedMethods: [
+      'events.prepend',
+      'events.map',
+      'events.filter',
+      'events.filterMap',
+      'stores.updates',
+      'stores.reinit',
+      'effects.done',
+      'effects.doneData',
+      'effects.fail',
+      'effects.failData',
+      'effects.finally'
+    ]
+  },
+  effects: {
+    factories: ['createEffect'],
+    derivedMethods: [
+      'effects.map',
+      'effects.prepend',
+      'effects.filterMap'
+    ]
+  },
+  stores: {
+    factories: ['createStore']
+  },
+  computed: {
+    factories: ['or', 'combine', 'merge', 'attach', 'forward'],
+    derivedMethods: [
+      'stores.map',
+      'effects.pending',
+      'effects.inFlight'
+    ]
+  }
 }
 ```
 
@@ -153,10 +193,10 @@ export const $user = userDomain.createStore(null);
 
 ### Computed Stores
 
-Computed stores using `combine()` and `or()` from patronum are properly recognized:
+Computed stores using `combine()`, `merge()`, `attach()`, `forward()`, and `or()` from patronum are properly recognized:
 
 ```typescript
-import { createStore, combine } from "effector";
+import { createStore, combine, merge, attach, forward } from "effector";
 import { or } from "patronum";
 
 export const $isLoading = createStore(false);
@@ -167,6 +207,65 @@ export const $state = combine({
   isLoading: $isLoading,
   error: $error,
 });
+```
+
+### Derived Units
+
+The plugin automatically recognizes derived stores and events created from existing units:
+
+#### Derived Stores
+
+```typescript
+import { createStore, createEffect } from "effector";
+
+export const $products = createStore([]);
+export const fetchProductsFx = createEffect();
+
+export const $enrichedProducts = $products.map((products) =>
+  products.map((p) => ({ ...p, priceWithTax: p.price * 1.2 }))
+);
+export const $loading = fetchProductsFx.pending;
+export const $isLoading = $loading.map((loading) => loading);
+```
+
+#### Derived Events
+
+```typescript
+import { createEvent, createEffect, createStore } from "effector";
+
+export const userLogin = createEvent();
+export const fetchUserFx = createEffect();
+export const $user = createStore(null);
+
+export const loginWithEmail = userLogin.map((email) => ({ email })); /
+export const fetchSucceeded = fetchUserFx.done;
+export const fetchFailed = fetchUserFx.fail;
+export const userUpdated = $user.updates;
+export const resetUser = $user.reinit;
+```
+
+#### ❌ Incorrect Order (Auto-fixed)
+
+```typescript
+import { createStore, createEffect } from "effector";
+
+export const $loading = fetchProductsFx.pending;
+export const fetchProductsFx = createEffect();
+export const $products = createStore([]);
+export const $enriched = $products.map((p) => p);
+```
+
+#### ✅ Correct Order (After auto-fix)
+
+```typescript
+import { createStore, createEffect } from "effector";
+
+export const fetchProductsFx = createEffect();
+
+export const $products = createStore([]);
+
+export const $loading = fetchProductsFx.pending;
+export const $enriched = $products.map((p) => p);
 ```
 
 ### Custom Factories
@@ -218,6 +317,59 @@ export default [
   },
 ];
 ```
+
+### Custom Derived Methods
+
+You can configure which methods and properties create derived units:
+
+```javascript
+// eslint.config.js
+export default [
+  {
+    plugins: { "effector-order": effectorOrder },
+    rules: {
+      "effector-order/keep-units-order": [
+        "error",
+        {
+          order: ["domain", "events", "effects", "stores", "computed"],
+          groups: {
+            events: {
+              factories: ["createEvent"],
+              // Configure which methods create derived events
+              derivedMethods: [
+                "events.map",
+                "events.prepend",
+                "effects.done",
+                "stores.updates",
+              ],
+            },
+            effects: {
+              factories: ["createEffect"],
+              derivedMethods: ["effects.map", "effects.prepend"],
+            },
+            computed: {
+              factories: ["combine", "merge", "attach", "forward"],
+              // Configure which methods create derived stores
+              derivedMethods: [
+                "stores.map",
+                "effects.pending",
+                "effects.inFlight",
+              ],
+            },
+          },
+        },
+      ],
+    },
+  },
+];
+```
+
+**Format for `derivedMethods`:**
+
+- `"unitType.methodName"` — for methods like `$store.map()`, `event.prepend()`
+- `"unitType.property"` — for properties like `effect.pending`, `store.updates`
+
+Where `unitType` is the type of the parent unit (`stores`, `events`, `effects`, `computed`), and the result will be categorized into the group that contains this `derivedMethod` in its configuration.
 
 ### No Empty Lines Between Groups
 

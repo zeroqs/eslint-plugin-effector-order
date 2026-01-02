@@ -48,16 +48,45 @@ import type {
  */
 const DEFAULT_GROUPS: Record<string, GroupOptions> = {
   computed: {
-    factories: ["or", "combine"],
+    factories: ["or", "combine", "merge", "attach", "forward"],
+    derivedMethods: [
+      // Derived stores (идут после базовых stores)
+      "stores.map",        // $store.map() → computed store
+      "effects.pending",   // effect.pending → computed store
+      "effects.inFlight",  // effect.inFlight → computed store
+      // Derived events на computed тоже идут в computed
+      "computed.map",      // merge([...]).map() → computed
+    ],
   },
   effects: {
     factories: ["createEffect"],
+    derivedMethods: [
+      "effects.map",       // effect.map() → effect
+      "effects.prepend",   // effect.prepend() → effect
+      "effects.filterMap", // effect.filterMap() → effect
+    ],
   },
   domain: {
     factories: ["createDomain"],
   },
   events: {
     factories: ["createEvent"],
+    derivedMethods: [
+      // Event Methods, которые создают derived events
+      "events.prepend",    // event.prepend() → event
+      "events.map",        // event.map() → event
+      "events.filter",     // event.filter() → event
+      "events.filterMap",  // event.filterMap() → event
+      // Store Properties, которые возвращают events
+      "stores.updates",    // store.updates → event
+      "stores.reinit",     // store.reinit → event
+      // Effect Properties, которые возвращают events
+      "effects.done",      // effect.done → event
+      "effects.doneData",  // effect.doneData → event
+      "effects.fail",      // effect.fail → event
+      "effects.failData",  // effect.failData → event
+      "effects.finally",   // effect.finally → event
+    ],
   },
   stores: {
     factories: ["createStore"],
@@ -118,6 +147,10 @@ export function normalizeConfig(
         factories: [
           ...(groups[groupName]?.factories ?? []),
           ...groupOptions.factories,
+        ],
+        derivedMethods: [
+          ...(groups[groupName]?.derivedMethods ?? []),
+          ...(groupOptions.derivedMethods ?? []),
         ],
       };
     }
