@@ -1,0 +1,79 @@
+{
+  "name": "eslint-plugin-effector-units-order",
+  "version": "0.0.0",
+  "description": "ESLint plugin for enforcing consistent ordering of Effector units",
+  "keywords": [
+    "eslint",
+    "eslint-plugin",
+    "effector",
+    "order"
+  ],
+  "license": "MIT",
+  "author": {
+    "name": "Nikita",
+    "url": "https://github.com/zeroqs"
+  },
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "./dist"
+  ],
+  "scripts": {
+    "build": "vite build",
+    "commitlint": "commitlint --edit",
+    "prepare": "simple-git-hooks",
+    "preview": "vite preview",
+    "release": "pnpm release:check && pnpm release:version && pnpm release:prepare && pnpm release:git",
+    "release:check": "pnpm test && pnpm run build",
+    "release:git": "pnpm release:git:add && pnpm release:git:commit && pnpm release:git:tag && pnpm release:git:push",
+    "release:git:add": "git add .",
+    "release:git:commit": "cross-env-shell \"git commit -m \\\"build: publish v$npm_package_version\\\"\"",
+    "release:git:push": "cross-env-shell \"git push --atomic origin HEAD v$npm_package_version\"",
+    "release:git:tag": "cross-env-shell \"git tag v$npm_package_version\"",
+    "release:prepare": "pnpm run /^release:prepare:/",
+    "release:prepare:changelog": "prettier --write changelog.md",
+    "release:prepare:package-json": "prettier --write package.json",
+    "release:publish": "clean-publish",
+    "release:version": "changelogen --output changelog.md --release --no-commit --no-tag",
+    "test": "vitest run --coverage"
+  },
+  "simple-git-hooks": {
+    "commit-msg": "commitlint --edit"
+  },
+  "devDependencies": {
+    "@azat-io/eslint-config": "^2.63.0",
+    "@azat-io/typescript-config": "^1.1.1",
+    "@commitlint/cli": "^20.3.0",
+    "@commitlint/config-conventional": "^20.3.0",
+    "@commitlint/types": "^20.2.0",
+    "@types/node": "^25.0.3",
+    "@typescript-eslint/parser": "^8.51.0",
+    "@typescript-eslint/types": "^8.51.0",
+    "@vitest/coverage-v8": "4.0.16",
+    "changelogen": "^0.6.2",
+    "clean-publish": "^6.0.1",
+    "cross-env": "^10.1.0",
+    "dedent": "^1.7.1",
+    "eslint": "^9.39.2",
+    "eslint-plugin-eslint-plugin": "^7.2.0",
+    "eslint-vitest-rule-tester": "^3.0.1",
+    "prettier": "^3.7.4",
+    "simple-git-hooks": "^2.13.1",
+    "typescript": "~5.9.3",
+    "vite": "^7.2.4",
+    "vite-plugin-dts": "^4.5.4",
+    "vite-plugin-prettier-format": "^1.0.0",
+    "vitest": "^4.0.16"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
