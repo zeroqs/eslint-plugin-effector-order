@@ -1,6 +1,6 @@
 {
   "name": "eslint-plugin-effector-units-order",
-  "version": "0.0.6",
+  "version": "0.0.7",
   "description": "ESLint plugin for enforcing consistent ordering of Effector units",
   "keywords": [
     "eslint",
