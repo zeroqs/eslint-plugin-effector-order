@@ -1368,4 +1368,159 @@ describe("keep-units-order", () => {
       });
     });
   });
+
+  describe("destructured declarations with dependencies", () => {
+    it("places destructured factory before units that depend on its exports", async () => {
+      await invalid({
+        output: dedent`
+          import { combine, createDomain, createEffect } from 'effector';
+
+          export const userDetailDomain = createDomain();
+
+          export const submittedForm = userDetailDomain.createEvent();
+
+          export const getUserInfoFx = userDetailDomain.createEffect(userService.getUserInfo);
+          export const addOrUpdateUserFx = userDetailDomain.createEffect(userService.addOrUpdateUser);
+
+          export const $userInfo = userDetailDomain.createStore(null);
+          export const $submittedForm = userDetailDomain.createStore(null);
+
+          export const $initialPermissions = $userInfo.map(
+            (userInfo) => userInfo?.groupPermissions?.map((group) => String(group.id)) ?? []
+          );
+          export const $userDetail = combine({
+            currentPermissions: $currentPermissions,
+            loading: getUserInfoFx.pending,
+            userInfo: $userInfo
+          });
+
+          export const {
+            $currentPermissions,
+            $selectedPermissions,
+            resetSelectedPermissions,
+            setSelectedPermissions
+          } = permissionSelectionFactory({
+            domain: userDetailDomain,
+            $initialPermissions
+          });
+        `,
+        code: dedent`
+          import { combine, createDomain, createEffect } from 'effector';
+
+          export const userDetailDomain = createDomain();
+
+          export const getUserInfoFx = userDetailDomain.createEffect(userService.getUserInfo);
+          export const $userInfo = userDetailDomain.createStore(null);
+
+          export const $initialPermissions = $userInfo.map(
+            (userInfo) => userInfo?.groupPermissions?.map((group) => String(group.id)) ?? []
+          );
+
+          export const {
+            $currentPermissions,
+            $selectedPermissions,
+            resetSelectedPermissions,
+            setSelectedPermissions
+          } = permissionSelectionFactory({
+            domain: userDetailDomain,
+            $initialPermissions
+          });
+
+          export const submittedForm = userDetailDomain.createEvent();
+          export const addOrUpdateUserFx = userDetailDomain.createEffect(userService.addOrUpdateUser);
+          export const $submittedForm = userDetailDomain.createStore(null);
+
+          export const $userDetail = combine({
+            currentPermissions: $currentPermissions,
+            loading: getUserInfoFx.pending,
+            userInfo: $userInfo
+          });
+        `,
+        errors: [{ messageId: "incorrectOrder" }],
+        options: [DEFAULT_CONFIG],
+      });
+    });
+
+    it("places multiple destructured factories before units that depend on them", async () => {
+      // MyEvent (event) comes after $combined (computed) — that's the violation.
+      // The two destructured factories are unknown statements and should be preserved at the end.
+      await invalid({
+        output: dedent`
+          import { combine, createDomain } from 'effector';
+
+          export const myDomain = createDomain();
+
+          export const myEvent = myDomain.createEvent();
+
+          export const myFx = myDomain.createEffect();
+
+          export const $myStore = myDomain.createStore(null);
+
+          export const $combined = combine({
+            store: $myStore
+          });
+
+          export const {
+            $itemA,
+            setItemA
+          } = factoryA({ domain: myDomain });
+          export const {
+            $itemB,
+            setItemB
+          } = factoryB({ domain: myDomain });
+        `,
+        code: dedent`
+          import { combine, createDomain } from 'effector';
+
+          export const myDomain = createDomain();
+
+          export const myFx = myDomain.createEffect();
+
+          export const {
+            $itemA,
+            setItemA
+          } = factoryA({ domain: myDomain });
+
+          export const {
+            $itemB,
+            setItemB
+          } = factoryB({ domain: myDomain });
+
+          export const myEvent = myDomain.createEvent();
+
+          export const $myStore = myDomain.createStore(null);
+
+          export const $combined = combine({
+            store: $myStore
+          });
+        `,
+        errors: [{ messageId: "incorrectOrder" }],
+        options: [DEFAULT_CONFIG],
+      });
+    });
+
+    it("does not report error when destructured factory is already after dependent units", async () => {
+      await valid({
+        code: dedent`
+          import { combine, createDomain } from 'effector';
+
+          export const myDomain = createDomain();
+
+          export const myEvent = myDomain.createEvent();
+
+          export const myFx = myDomain.createEffect();
+
+          export const $myStore = myDomain.createStore(null);
+
+          export const $combined = combine({ store: $myStore });
+
+          export const {
+            $currentPermissions,
+            resetPermissions
+          } = permissionSelectionFactory({ domain: myDomain });
+        `,
+        options: [DEFAULT_CONFIG],
+      });
+    });
+  });
 });

@@ -32,6 +32,54 @@ interface Parameters {
 }
 
 /**
+ * Extracts all identifier names referenced in a node's source text.
+ * Used to detect which variables a statement depends on.
+ */
+function extractReferencedNames(
+  node: TSESTree.Node,
+  sourceCode: TSESLint.SourceCode
+): Set<string> {
+  const text = sourceCode.getText(node);
+  // Match all identifiers (simple heuristic: words that are valid JS identifiers)
+  const matches = text.match(/\b[a-zA-Z_$][a-zA-Z0-9_$]*\b/g) ?? [];
+  return new Set(matches);
+}
+
+/**
+ * Extracts names exported from a destructured declaration.
+ * e.g. `const { $a, $b } = factory()` → ["$a", "$b"]
+ */
+function extractDestructuredNames(node: TSESTree.Node): string[] {
+  const names: string[] = [];
+
+  function visitNode(n: TSESTree.Node) {
+    if (n.type === "VariableDeclaration") {
+      for (const declarator of n.declarations) {
+        visitNode(declarator);
+      }
+    } else if (n.type === "VariableDeclarator") {
+      if (n.id.type === "ObjectPattern") {
+        for (const prop of n.id.properties) {
+          if (prop.type === "Property" && prop.value.type === "Identifier") {
+            names.push(prop.value.name);
+          } else if (
+            prop.type === "RestElement" &&
+            prop.argument.type === "Identifier"
+          ) {
+            names.push(prop.argument.name);
+          }
+        }
+      }
+    } else if (n.type === "ExportNamedDeclaration" && n.declaration) {
+      visitNode(n.declaration);
+    }
+  }
+
+  visitNode(node);
+  return names;
+}
+
+/**
  * Generates a fix function for reordering units according to configuration.
  *
  * @param params - Parameters for fix generation.
@@ -72,14 +120,6 @@ export function generateFix({
     return a.line - b.line;
   });
 
-  // Group units by type
-  let groupedUnits = new Map<UnitType, UnitInfo[]>();
-  for (let unit of sortedUnits) {
-    let group = groupedUnits.get(unit.type) ?? [];
-    group.push(unit);
-    groupedUnits.set(unit.type, group);
-  }
-
   // Determine the range of lines covered by known units
   let firstUnit = units[0]!;
   let lastUnit = units.at(-1)!;
@@ -100,44 +140,135 @@ export function generateFix({
       !knownStatementNodes.has(s.statement)
   );
 
-  // Build the fixed code
+  // For each unknown statement, extract the names it exports (destructured names)
+  // Then find the first sorted unit that references any of those names
+  // The unknown statement should be inserted just before that unit
+  interface UnknownWithInsertIndex {
+    unknown: (typeof unknownStatements)[number];
+    insertBeforeIndex: number | null; // index in sortedUnits, null = append at end
+  }
+
+  let unknownWithInsertIndex: UnknownWithInsertIndex[] = unknownStatements.map(
+    (unknown) => {
+      const exportedNames = extractDestructuredNames(unknown.statement);
+
+      if (exportedNames.length === 0) {
+        return { unknown, insertBeforeIndex: null };
+      }
+
+      const exportedNamesSet = new Set(exportedNames);
+
+      // Find the first unit in sortedUnits that references any of the exported names
+      let insertBeforeIndex: number | null = null;
+      for (let i = 0; i < sortedUnits.length; i++) {
+        const unitRefs = extractReferencedNames(
+          sortedUnits[i]!.statement,
+          sourceCode
+        );
+        const hasReference = exportedNames.some((name) =>
+          unitRefs.has(name)
+        );
+        if (hasReference) {
+          insertBeforeIndex = i;
+          break;
+        }
+      }
+
+      // Also check: if the unknown statement itself references any unit names,
+      // it should come after those units. Find the last unit it depends on.
+      // (This handles the case where factory receives $initialPermissions which is a computed unit)
+      let insertAfterIndex = -1;
+      for (let i = 0; i < sortedUnits.length; i++) {
+        const unitName = sortedUnits[i]!.name;
+        if (!unitName) continue;
+        const unknownRefs = extractReferencedNames(
+          unknown.statement,
+          sourceCode
+        );
+        if (unknownRefs.has(unitName) && !exportedNamesSet.has(unitName)) {
+          insertAfterIndex = i;
+        }
+      }
+
+      // insertBeforeIndex must be > insertAfterIndex
+      // If the "insert before" position is before or at the "insert after" position,
+      // we need to push it after insertAfterIndex
+      if (
+        insertBeforeIndex !== null &&
+        insertBeforeIndex <= insertAfterIndex
+      ) {
+        insertBeforeIndex = insertAfterIndex + 1;
+        if (insertBeforeIndex >= sortedUnits.length) {
+          insertBeforeIndex = null; // append at end
+        }
+      } else if (insertBeforeIndex === null && insertAfterIndex >= 0) {
+        // No unit depends on it, but it depends on some units — append at end
+        insertBeforeIndex = null;
+      }
+
+      return { unknown, insertBeforeIndex };
+    }
+  );
+
+  // Build the fixed code by interleaving unknownStatements at the right positions
   let fixedLines: string[] = [];
   let previousType: UnitType | null = null;
 
-  for (let [, type] of config.order.entries()) {
-    let typeUnits = groupedUnits.get(type);
-
-    if (!typeUnits || typeUnits.length === 0) {
-      continue;
-    }
-
-    // Add empty lines between groups if needed
-    if (previousType !== null && config.emptyLinesBetweenGroups > 0) {
-      for (let i = 0; i < config.emptyLinesBetweenGroups; i++) {
-        fixedLines.push("");
-      }
-    }
-
-    // Add units of this type
-    for (let unit of typeUnits) {
-      let unitText = sourceCode.getText(unit.statement);
-      fixedLines.push(unitText);
-    }
-
-    previousType = type;
-  }
-
-  // Append unknown statements (e.g. destructured factory results) at the end
-  if (unknownStatements.length > 0) {
-    if (previousType !== null && config.emptyLinesBetweenGroups > 0) {
-      for (let i = 0; i < config.emptyLinesBetweenGroups; i++) {
-        fixedLines.push("");
-      }
-    }
-    for (let unknown of unknownStatements) {
+  // Helper to flush unknown statements that should be inserted before sortedUnits[i]
+  function flushUnknownsBefore(index: number | null) {
+    const toInsert = unknownWithInsertIndex.filter(
+      (u) => u.insertBeforeIndex === index
+    );
+    for (const { unknown } of toInsert) {
       let text = sourceCode.getText(unknown.statement);
       fixedLines.push(text);
     }
+  }
+
+  // Group units by type for empty-line logic
+  let groupedUnits = new Map<UnitType, UnitInfo[]>();
+  for (let unit of sortedUnits) {
+    let group = groupedUnits.get(unit.type) ?? [];
+    group.push(unit);
+    groupedUnits.set(unit.type, group);
+  }
+
+  // We need to iterate sortedUnits one by one (not by group) to correctly
+  // interleave unknown statements. But we still want empty lines between groups.
+  let currentGroupIndex = 0;
+  let lastEmittedType: UnitType | null = null;
+
+  for (let i = 0; i < sortedUnits.length; i++) {
+    const unit = sortedUnits[i]!;
+
+    // Flush unknowns that should be inserted before this unit
+    flushUnknownsBefore(i);
+
+    // Add empty lines between groups
+    if (
+      lastEmittedType !== null &&
+      lastEmittedType !== unit.type &&
+      config.emptyLinesBetweenGroups > 0
+    ) {
+      for (let j = 0; j < config.emptyLinesBetweenGroups; j++) {
+        fixedLines.push("");
+      }
+    }
+
+    let unitText = sourceCode.getText(unit.statement);
+    fixedLines.push(unitText);
+    lastEmittedType = unit.type;
+    previousType = unit.type;
+  }
+
+  // Flush unknowns that should be appended at the end (insertBeforeIndex === null)
+  if (unknownWithInsertIndex.some((u) => u.insertBeforeIndex === null)) {
+    if (previousType !== null && config.emptyLinesBetweenGroups > 0) {
+      for (let i = 0; i < config.emptyLinesBetweenGroups; i++) {
+        fixedLines.push("");
+      }
+    }
+    flushUnknownsBefore(null);
   }
 
   let firstStatement = firstUnit.statement;
