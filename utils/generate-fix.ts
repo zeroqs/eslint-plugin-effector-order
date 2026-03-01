@@ -32,55 +32,11 @@ interface Parameters {
 }
 
 /**
- * Extracts all identifier names referenced in a node's source text.
- * Used to detect which variables a statement depends on.
- */
-function extractReferencedNames(
-  node: TSESTree.Node,
-  sourceCode: TSESLint.SourceCode
-): Set<string> {
-  const text = sourceCode.getText(node);
-  // Match all identifiers (simple heuristic: words that are valid JS identifiers)
-  const matches = text.match(/\b[a-zA-Z_$][a-zA-Z0-9_$]*\b/g) ?? [];
-  return new Set(matches);
-}
-
-/**
- * Extracts names exported from a destructured declaration.
- * e.g. `const { $a, $b } = factory()` → ["$a", "$b"]
- */
-function extractDestructuredNames(node: TSESTree.Node): string[] {
-  const names: string[] = [];
-
-  function visitNode(n: TSESTree.Node) {
-    if (n.type === "VariableDeclaration") {
-      for (const declarator of n.declarations) {
-        visitNode(declarator);
-      }
-    } else if (n.type === "VariableDeclarator") {
-      if (n.id.type === "ObjectPattern") {
-        for (const prop of n.id.properties) {
-          if (prop.type === "Property" && prop.value.type === "Identifier") {
-            names.push(prop.value.name);
-          } else if (
-            prop.type === "RestElement" &&
-            prop.argument.type === "Identifier"
-          ) {
-            names.push(prop.argument.name);
-          }
-        }
-      }
-    } else if (n.type === "ExportNamedDeclaration" && n.declaration) {
-      visitNode(n.declaration);
-    }
-  }
-
-  visitNode(node);
-  return names;
-}
-
-/**
  * Generates a fix function for reordering units according to configuration.
+ *
+ * Unknown statements (destructured factory results) are placed after all units
+ * they depend on, and before any units that depend on their exports.
+ * If a unit depends on a factory's exports, that unit is moved after the factory.
  *
  * @param params - Parameters for fix generation.
  * @returns Fix function for ESLint or null if no fix needed.
@@ -102,7 +58,7 @@ export function generateFix({
   }
 
   // Sort units by their expected order
-  let sortedUnits = [...units].sort((a, b) => {
+  let sortedUnits = units.toSorted((a, b) => {
     let aIndex = expectedOrderMap.get(a.type) ?? Infinity;
     let bIndex = expectedOrderMap.get(b.type) ?? Infinity;
 
@@ -128,175 +84,313 @@ export function generateFix({
 
   // Collect the set of statement nodes that are recognized as units
   let knownStatementNodes = new Set<TSESTree.Node>(
-    units.map((u) => u.statement)
+    units.map((unit) => unit.statement)
   );
 
   // Find statements in the range that are NOT recognized as Effector units
   // These are things like `const { a, b } = someFactory(...)` — destructured declarations
   let unknownStatements = allTopLevelStatements.filter(
-    (s) =>
-      s.line >= rangeStart &&
-      s.line <= rangeEnd &&
-      !knownStatementNodes.has(s.statement)
+    (statement) =>
+      statement.line >= rangeStart &&
+      statement.line <= rangeEnd &&
+      !knownStatementNodes.has(statement.statement)
   );
 
-  // For each unknown statement, extract the names it exports (destructured names)
-  // Then find the first sorted unit that references any of those names
-  // The unknown statement should be inserted just before that unit
-  interface UnknownWithInsertIndex {
-    unknown: (typeof unknownStatements)[number];
-    insertBeforeIndex: number | null; // index in sortedUnits, null = append at end
-  }
+  // For each unknown statement compute constraints:
+  //   MustBeAfterIndex  — last index in sortedUnits the factory itself depends on (-1 = none)
+  //   MustBeBeforeIndex — first index in sortedUnits that depends on factory exports (null = none)
+  let unknownConstraints = unknownStatements.map((unknown) => {
+    let exportedNames = extractDestructuredNames(unknown.statement);
+    let exportedNamesSet = new Set(exportedNames);
 
-  let unknownWithInsertIndex: UnknownWithInsertIndex[] = unknownStatements.map(
-    (unknown) => {
-      const exportedNames = extractDestructuredNames(unknown.statement);
+    // Which units does the factory itself reference (excluding its own exports)?
+    let factoryReferences = extractReferencedNames(
+      unknown.statement,
+      sourceCode
+    );
 
-      if (exportedNames.length === 0) {
-        return { unknown, insertBeforeIndex: null };
+    // Last unit in sortedUnits that the factory depends on
+    let mustBeAfterIndex = -1;
+    for (let [index, sortedUnit] of sortedUnits.entries()) {
+      let unitName = sortedUnit.name;
+      if (
+        unitName &&
+        factoryReferences.has(unitName) &&
+        !exportedNamesSet.has(unitName)
+      ) {
+        mustBeAfterIndex = index;
       }
+    }
 
-      const exportedNamesSet = new Set(exportedNames);
-
-      // Find the first unit in sortedUnits that references any of the exported names
-      let insertBeforeIndex: number | null = null;
-      for (let i = 0; i < sortedUnits.length; i++) {
-        const unitRefs = extractReferencedNames(
-          sortedUnits[i]!.statement,
+    // First unit in sortedUnits that uses any of the factory's exported names
+    let mustBeBeforeIndex: number | null = null;
+    if (exportedNames.length > 0) {
+      for (let [index, sortedUnit] of sortedUnits.entries()) {
+        let unitReferences = extractReferencedNames(
+          sortedUnit.statement,
           sourceCode
         );
-        const hasReference = exportedNames.some((name) =>
-          unitRefs.has(name)
+        let dependsOnFactory = exportedNames.some((name) =>
+          unitReferences.has(name)
         );
-        if (hasReference) {
-          insertBeforeIndex = i;
+        if (dependsOnFactory) {
+          mustBeBeforeIndex = index;
           break;
         }
       }
-
-      // Also check: if the unknown statement itself references any unit names,
-      // it should come after those units. Find the last unit it depends on.
-      // (This handles the case where factory receives $initialPermissions which is a computed unit)
-      let insertAfterIndex = -1;
-      for (let i = 0; i < sortedUnits.length; i++) {
-        const unitName = sortedUnits[i]!.name;
-        if (!unitName) continue;
-        const unknownRefs = extractReferencedNames(
-          unknown.statement,
-          sourceCode
-        );
-        if (unknownRefs.has(unitName) && !exportedNamesSet.has(unitName)) {
-          insertAfterIndex = i;
-        }
-      }
-
-      // insertBeforeIndex must be > insertAfterIndex
-      // If the "insert before" position is before or at the "insert after" position,
-      // we need to push it after insertAfterIndex
-      if (
-        insertBeforeIndex !== null &&
-        insertBeforeIndex <= insertAfterIndex
-      ) {
-        insertBeforeIndex = insertAfterIndex + 1;
-        if (insertBeforeIndex >= sortedUnits.length) {
-          insertBeforeIndex = null; // append at end
-        }
-      } else if (insertBeforeIndex === null && insertAfterIndex >= 0) {
-        // No unit depends on it, but it depends on some units — append at end
-        insertBeforeIndex = null;
-      }
-
-      return { unknown, insertBeforeIndex };
     }
-  );
 
-  // Build the fixed code by interleaving unknownStatements at the right positions
+    // Resolve conflict: if mustBeBeforeIndex <= mustBeAfterIndex,
+    // The factory depends on a unit that depends on the factory — circular.
+    // In that case, append the factory at the end.
+    if (mustBeBeforeIndex !== null && mustBeBeforeIndex <= mustBeAfterIndex) {
+      mustBeBeforeIndex = null;
+    }
+
+    return { mustBeBeforeIndex, mustBeAfterIndex, unknown };
+  });
+
+  // Determine which units must be moved AFTER a factory.
+  // A unit at sortedIndex must come after factory[factoryIndex] if:
+  //   Factory.mustBeBeforeIndex <= sortedIndex AND factory.mustBeAfterIndex < sortedIndex
+  // We track for each unit: the minimum index it must appear after (due to factory dependencies).
+  let unitMustAppearAfterFactoryIndex = Array.from<number>({
+    length: sortedUnits.length,
+  }).fill(-1);
+  for (let [factoryIndex, unknownConstraint] of unknownConstraints.entries()) {
+    let constraint = unknownConstraint;
+    if (constraint.mustBeBeforeIndex === null) {
+      continue;
+    }
+
+    // All units from mustBeBeforeIndex onwards depend on this factory
+    // They must come after the factory, which itself comes after mustBeAfterIndex
+    for (
+      let unitIndex = constraint.mustBeBeforeIndex;
+      unitIndex < sortedUnits.length;
+      unitIndex++
+    ) {
+      if (unitMustAppearAfterFactoryIndex[unitIndex]! < factoryIndex) {
+        unitMustAppearAfterFactoryIndex[unitIndex] = factoryIndex;
+      }
+    }
+  }
+
+  // Build the final sequence:
+  // 1. Emit units that don't depend on any factory (unitMustAppearAfterFactoryIndex[i] === -1)
+  //    Interleaved with factories that must appear before the next dependent unit.
+  // 2. After emitting a factory, emit all units that were waiting for it.
+
   let fixedLines: string[] = [];
-  let previousType: UnitType | null = null;
-
-  // Helper to flush unknown statements that should be inserted before sortedUnits[i]
-  function flushUnknownsBefore(index: number | null) {
-    const toInsert = unknownWithInsertIndex.filter(
-      (u) => u.insertBeforeIndex === index
-    );
-    for (const { unknown } of toInsert) {
-      let text = sourceCode.getText(unknown.statement);
-      fixedLines.push(text);
-    }
-  }
-
-  // Group units by type for empty-line logic
-  let groupedUnits = new Map<UnitType, UnitInfo[]>();
-  for (let unit of sortedUnits) {
-    let group = groupedUnits.get(unit.type) ?? [];
-    group.push(unit);
-    groupedUnits.set(unit.type, group);
-  }
-
-  // We need to iterate sortedUnits one by one (not by group) to correctly
-  // interleave unknown statements. But we still want empty lines between groups.
-  let currentGroupIndex = 0;
   let lastEmittedType: UnitType | null = null;
+  let emittedFactories = new Set<number>();
+  let emittedUnits = new Set<number>();
 
-  for (let i = 0; i < sortedUnits.length; i++) {
-    const unit = sortedUnits[i]!;
-
-    // Flush unknowns that should be inserted before this unit
-    flushUnknownsBefore(i);
-
-    // Add empty lines between groups
+  function addEmptyLineBetweenGroups(nextType: UnitType | null): void {
     if (
       lastEmittedType !== null &&
-      lastEmittedType !== unit.type &&
+      nextType !== null &&
+      lastEmittedType !== nextType &&
       config.emptyLinesBetweenGroups > 0
     ) {
-      for (let j = 0; j < config.emptyLinesBetweenGroups; j++) {
+      for (let index = 0; index < config.emptyLinesBetweenGroups; index++) {
         fixedLines.push("");
       }
     }
+  }
 
-    let unitText = sourceCode.getText(unit.statement);
-    fixedLines.push(unitText);
+  function emitUnit(unitIndex: number): void {
+    if (emittedUnits.has(unitIndex)) {
+      return;
+    }
+    emittedUnits.add(unitIndex);
+    let unit = sortedUnits[unitIndex]!;
+    addEmptyLineBetweenGroups(unit.type);
+    fixedLines.push(sourceCode.getText(unit.statement));
     lastEmittedType = unit.type;
-    previousType = unit.type;
   }
 
-  // Flush unknowns that should be appended at the end (insertBeforeIndex === null)
-  if (unknownWithInsertIndex.some((u) => u.insertBeforeIndex === null)) {
-    if (previousType !== null && config.emptyLinesBetweenGroups > 0) {
-      for (let i = 0; i < config.emptyLinesBetweenGroups; i++) {
-        fixedLines.push("");
+  function emitFactory(factoryIndex: number): void {
+    if (emittedFactories.has(factoryIndex)) {
+      return;
+    }
+    emittedFactories.add(factoryIndex);
+    let { unknown } = unknownConstraints[factoryIndex]!;
+    addEmptyLineBetweenGroups(null);
+    fixedLines.push(sourceCode.getText(unknown.statement));
+    lastEmittedType = null; // Factories don't have a type
+  }
+
+  // Emit all units that can appear before factory[factoryIndex]:
+  // A unit can be emitted if it does NOT need to come after this factory
+  // (i.e. its required factory index is -1 or already emitted).
+  function emitUnitsReadyToEmit(): void {
+    for (let unitIndex = 0; unitIndex < sortedUnits.length; unitIndex++) {
+      if (emittedUnits.has(unitIndex)) {
+        continue;
+      }
+      let requiredFactoryIndex = unitMustAppearAfterFactoryIndex[unitIndex]!;
+      // Emit unit only if all its factory dependencies are already emitted
+      let canEmit =
+        requiredFactoryIndex === -1 ||
+        emittedFactories.has(requiredFactoryIndex);
+      if (canEmit) {
+        emitUnit(unitIndex);
       }
     }
-    flushUnknownsBefore(null);
   }
 
-  let firstStatement = firstUnit.statement;
-  let lastStatement = lastUnit.statement;
+  // Process factories in order of their position in the output
+  // (sorted by mustBeAfterIndex, then mustBeBeforeIndex)
+  let factoryOrder = unknownConstraints
+    .map((constraint, index) => ({ constraint, index }))
+    .toSorted((factoryA, factoryB) => {
+      // Factories with no dependent units go last
+      if (
+        factoryA.constraint.mustBeBeforeIndex === null &&
+        factoryB.constraint.mustBeBeforeIndex !== null
+      ) {
+        return 1;
+      }
+      if (
+        factoryA.constraint.mustBeBeforeIndex !== null &&
+        factoryB.constraint.mustBeBeforeIndex === null
+      ) {
+        return -1;
+      }
+      // Sort by mustBeAfterIndex (earlier factories first)
+      return (
+        factoryA.constraint.mustBeAfterIndex -
+        factoryB.constraint.mustBeAfterIndex
+      );
+    });
+
+  for (let { index: factoryIndex, constraint } of factoryOrder) {
+    if (constraint.mustBeBeforeIndex === null) {
+      continue;
+    }
+
+    // Emit all units that are ready (don't depend on any not-yet-emitted factory)
+    emitUnitsReadyToEmit();
+
+    // Emit the factory itself
+    emitFactory(factoryIndex);
+
+    // Emit units that were waiting for this factory
+    for (let unitIndex = 0; unitIndex < sortedUnits.length; unitIndex++) {
+      if (
+        !emittedUnits.has(unitIndex) &&
+        unitMustAppearAfterFactoryIndex[unitIndex] === factoryIndex
+      ) {
+        emitUnit(unitIndex);
+      }
+    }
+  }
+
+  // Emit remaining units (those not yet emitted)
+  for (let unitIndex = 0; unitIndex < sortedUnits.length; unitIndex++) {
+    if (!emittedUnits.has(unitIndex)) {
+      emitUnit(unitIndex);
+    }
+  }
+
+  // Emit remaining factories (those with mustBeBeforeIndex === null — no unit depends on them)
+  let hasTrailingFactories = factoryOrder.some(
+    ({ constraint, index }) =>
+      constraint.mustBeBeforeIndex === null && !emittedFactories.has(index)
+  );
+  if (hasTrailingFactories) {
+    if (emittedUnits.size > 0 && config.emptyLinesBetweenGroups > 0) {
+      for (let index = 0; index < config.emptyLinesBetweenGroups; index++) {
+        fixedLines.push("");
+      }
+      lastEmittedType = null;
+    }
+    for (let { index: factoryIndex, constraint } of factoryOrder) {
+      if (constraint.mustBeBeforeIndex === null) {
+        emitFactory(factoryIndex);
+      }
+    }
+  }
 
   // The actual last statement in the range (could be an unknown statement after the last unit)
   let allStatementsInRange = [
-    ...units.map((u) => ({ statement: u.statement, line: u.line })),
+    ...units.map((unit) => ({ statement: unit.statement, line: unit.line })),
     ...unknownStatements,
-  ].sort((a, b) => a.line - b.line);
+  ].toSorted((statementA, statementB) => statementA.line - statementB.line);
 
   let lastStatementInRange =
-    allStatementsInRange.at(-1)?.statement ?? lastStatement;
+    allStatementsInRange.at(-1)?.statement ?? lastUnit.statement;
 
-  // Find the start of the first unit (including leading comments/whitespace)
-  let firstToken = sourceCode.getFirstToken(firstStatement);
+  let firstToken = sourceCode.getFirstToken(firstUnit.statement);
   let lastToken = sourceCode.getLastToken(lastStatementInRange);
 
   if (!firstToken || !lastToken) {
     return null;
   }
 
-  // Get the text range
-  let start = firstToken.range[0];
-  let end = lastToken.range[1];
-
-  // Join fixed lines with newlines
+  let [start] = firstToken.range;
+  let [, end] = lastToken.range;
   let fixedText = fixedLines.join("\n");
 
   return (fixer) => fixer.replaceTextRange([start, end], fixedText);
+}
+
+/**
+ * Extracts names exported from a destructured declaration.
+ * E.g. `const { $a, $b } = factory()` → ["$a", "$b"].
+ *
+ * @param node - AST node to extract names from.
+ * @returns Array of exported identifier names.
+ */
+function extractDestructuredNames(node: TSESTree.Node): string[] {
+  let names: string[] = [];
+
+  function visitNode(currentNode: TSESTree.Node): void {
+    if (currentNode.type === "VariableDeclaration") {
+      for (let declarator of currentNode.declarations) {
+        visitNode(declarator);
+      }
+    } else if (currentNode.type === "VariableDeclarator") {
+      if (currentNode.id.type === "ObjectPattern") {
+        for (let property of currentNode.id.properties) {
+          if (
+            property.type === "Property" &&
+            property.value.type === "Identifier"
+          ) {
+            names.push(property.value.name);
+          } else if (
+            property.type === "RestElement" &&
+            property.argument.type === "Identifier"
+          ) {
+            names.push(property.argument.name);
+          }
+        }
+      }
+    } else if (
+      currentNode.type === "ExportNamedDeclaration" &&
+      currentNode.declaration
+    ) {
+      visitNode(currentNode.declaration);
+    }
+  }
+
+  visitNode(node);
+  return names;
+}
+
+/**
+ * Extracts all identifier names referenced in a node's source text.
+ *
+ * @param node - AST node to extract references from.
+ * @param sourceCode - ESLint source code object.
+ * @returns Set of referenced identifier names.
+ */
+function extractReferencedNames(
+  node: TSESTree.Node,
+  sourceCode: TSESLint.SourceCode
+): Set<string> {
+  let text = sourceCode.getText(node);
+  let matches = text.match(/(?<![\w$])[$A-Z_a-z][\w$]*/gu) ?? [];
+  return new Set(matches);
 }

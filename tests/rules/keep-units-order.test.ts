@@ -1388,12 +1388,6 @@ describe("keep-units-order", () => {
           export const $initialPermissions = $userInfo.map(
             (userInfo) => userInfo?.groupPermissions?.map((group) => String(group.id)) ?? []
           );
-          export const $userDetail = combine({
-            currentPermissions: $currentPermissions,
-            loading: getUserInfoFx.pending,
-            userInfo: $userInfo
-          });
-
           export const {
             $currentPermissions,
             $selectedPermissions,
@@ -1402,6 +1396,11 @@ describe("keep-units-order", () => {
           } = permissionSelectionFactory({
             domain: userDetailDomain,
             $initialPermissions
+          });
+          export const $userDetail = combine({
+            currentPermissions: $currentPermissions,
+            loading: getUserInfoFx.pending,
+            userInfo: $userInfo
           });
         `,
         code: dedent`
@@ -1519,6 +1518,168 @@ describe("keep-units-order", () => {
             resetPermissions
           } = permissionSelectionFactory({ domain: myDomain });
         `,
+        options: [DEFAULT_CONFIG],
+      });
+    });
+
+    it("handles real-world user detail example with destructured factory and dependencies", async () => {
+      await invalid({
+        code: dedent`
+          import { toast } from '@ff/ui-kit';
+          import { combine, createDomain, createEffect } from 'effector';
+          import { createGate } from 'effector-react';
+
+          import type { UserAddOrUpdateRequest, UserInfoResponse } from '@services/user/types';
+
+          import { router } from '@app/router';
+          import { $groupPermissionOptions } from '@models/common/groupPermissions';
+          import { userService } from '@services/user/user';
+          import { permissionSelectionFactory } from '@shared/utils/factories/permissionSelectionFactory';
+
+          export const UserDetailGate = createGate<string>();
+
+          export const userDetailDomain = createDomain();
+
+          export const getUserInfoFx = userDetailDomain.createEffect(userService.getUserInfo);
+          export const $userInfo = userDetailDomain.createStore<UserInfoResponse | null>(null);
+
+          export const $initialPermissions = $userInfo.map(
+            (userInfo) => userInfo?.groupPermissions?.map((group) => String(group.id)) ?? []
+          );
+
+          export const {
+            $currentPermissions,
+            $selectedPermissions,
+            resetSelectedPermissions,
+            setSelectedPermissions
+          } = permissionSelectionFactory({
+            domain: userDetailDomain,
+            $initialPermissions
+          });
+
+          export const submittedForm = userDetailDomain.createEvent<UserAddOrUpdateRequest>();
+          export const addOrUpdateUserFx = userDetailDomain.createEffect(userService.addOrUpdateUser);
+          export const $submittedForm = userDetailDomain.createStore<UserAddOrUpdateRequest | null>(null);
+
+          export const deleteUser = userDetailDomain.createEvent<string>();
+          export const deleteUserFx = userDetailDomain.createEffect(userService.deleteUser);
+
+          export const navigateBackFx = userDetailDomain.createEffect(() => {
+            return router.navigate(-1);
+          });
+
+          export const showUserUpdateSuccessToastFx = createEffect(() => {
+            toast('Пользователь успешно обновлен', {
+              type: 'success',
+              position: 'top-right'
+            });
+          });
+
+          export const showUserUpdateFailedToastFx = createEffect(() => {
+            toast('Не удалось обновить пользователя', {
+              type: 'danger',
+              position: 'top-right'
+            });
+          });
+
+          export const showUserDeleteSuccessToastFx = createEffect(() => {
+            toast('Пользователь успешно удален', {
+              type: 'success',
+              position: 'top-right'
+            });
+          });
+
+          export const showUserDeleteFailedToastFx = createEffect(() => {
+            toast('Не удалось удалить пользователя', {
+              type: 'danger',
+              position: 'top-right'
+            });
+          });
+
+          export const $userDetail = combine({
+            currentPermissions: $currentPermissions,
+            deletePending: deleteUserFx.pending,
+            formPending: addOrUpdateUserFx.pending,
+            loading: getUserInfoFx.pending,
+            permissionOptions: $groupPermissionOptions,
+            userInfo: $userInfo
+          });
+        `,
+        output: dedent`
+          import { toast } from '@ff/ui-kit';
+          import { combine, createDomain, createEffect } from 'effector';
+          import { createGate } from 'effector-react';
+
+          import type { UserAddOrUpdateRequest, UserInfoResponse } from '@services/user/types';
+
+          import { router } from '@app/router';
+          import { $groupPermissionOptions } from '@models/common/groupPermissions';
+          import { userService } from '@services/user/user';
+          import { permissionSelectionFactory } from '@shared/utils/factories/permissionSelectionFactory';
+
+          export const UserDetailGate = createGate<string>();
+
+          export const userDetailDomain = createDomain();
+
+          export const submittedForm = userDetailDomain.createEvent<UserAddOrUpdateRequest>();
+          export const deleteUser = userDetailDomain.createEvent<string>();
+
+          export const getUserInfoFx = userDetailDomain.createEffect(userService.getUserInfo);
+          export const addOrUpdateUserFx = userDetailDomain.createEffect(userService.addOrUpdateUser);
+          export const deleteUserFx = userDetailDomain.createEffect(userService.deleteUser);
+          export const navigateBackFx = userDetailDomain.createEffect(() => {
+            return router.navigate(-1);
+          });
+          export const showUserUpdateSuccessToastFx = createEffect(() => {
+            toast('Пользователь успешно обновлен', {
+              type: 'success',
+              position: 'top-right'
+            });
+          });
+          export const showUserUpdateFailedToastFx = createEffect(() => {
+            toast('Не удалось обновить пользователя', {
+              type: 'danger',
+              position: 'top-right'
+            });
+          });
+          export const showUserDeleteSuccessToastFx = createEffect(() => {
+            toast('Пользователь успешно удален', {
+              type: 'success',
+              position: 'top-right'
+            });
+          });
+          export const showUserDeleteFailedToastFx = createEffect(() => {
+            toast('Не удалось удалить пользователя', {
+              type: 'danger',
+              position: 'top-right'
+            });
+          });
+
+          export const $userInfo = userDetailDomain.createStore<UserInfoResponse | null>(null);
+          export const $submittedForm = userDetailDomain.createStore<UserAddOrUpdateRequest | null>(null);
+
+          export const $initialPermissions = $userInfo.map(
+            (userInfo) => userInfo?.groupPermissions?.map((group) => String(group.id)) ?? []
+          );
+          export const {
+            $currentPermissions,
+            $selectedPermissions,
+            resetSelectedPermissions,
+            setSelectedPermissions
+          } = permissionSelectionFactory({
+            domain: userDetailDomain,
+            $initialPermissions
+          });
+          export const $userDetail = combine({
+            currentPermissions: $currentPermissions,
+            deletePending: deleteUserFx.pending,
+            formPending: addOrUpdateUserFx.pending,
+            loading: getUserInfoFx.pending,
+            permissionOptions: $groupPermissionOptions,
+            userInfo: $userInfo
+          });
+        `,
+        errors: [{ messageId: "incorrectOrder" }],
         options: [DEFAULT_CONFIG],
       });
     });
