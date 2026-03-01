@@ -26,6 +26,11 @@ export default createESLintRule({
       name?: string;
       line: number;
     }[] = [];
+    // All top-level statements (export/variable declarations) — to preserve unknown ones during fix
+    let allTopLevelStatements: {
+      statement: TSESTree.Node;
+      line: number;
+    }[] = [];
 
     return {
       "Program:exit": () => {
@@ -213,6 +218,7 @@ export default createESLintRule({
         }
 
         let fix = generateFix({
+          allTopLevelStatements,
           sourceCode,
           config,
           units,
@@ -230,6 +236,23 @@ export default createESLintRule({
       },
 
       VariableDeclaration: (declarationNode) => {
+        // Collect top-level statements (not nested inside functions/classes/etc.)
+        let ancestors = context.sourceCode.getAncestors(declarationNode);
+        let isTopLevel = ancestors.every(
+          (n) => n.type === "Program" || n.type === "ExportNamedDeclaration"
+        );
+        if (isTopLevel) {
+          let exportNode = ancestors.find(
+            (n) => n.type === "ExportNamedDeclaration"
+          );
+          let statement = exportNode ?? declarationNode;
+          let line = declarationNode.loc?.start.line ?? 0;
+          // Only add if not already added via ExportNamedDeclaration
+          if (!exportNode) {
+            allTopLevelStatements.push({ statement, line });
+          }
+        }
+
         for (let node of declarationNode.declarations) {
           // Check if this is an Effector unit declaration
           // Can be CallExpression (createStore(), $store.map()) or MemberExpression (effect.pending)
@@ -264,8 +287,8 @@ export default createESLintRule({
           }
 
           // Store potential unit for second pass
-          let ancestors = context.sourceCode.getAncestors(node);
-          let exportNode = ancestors.find(
+          let nodeAncestors = context.sourceCode.getAncestors(node);
+          let exportNode = nodeAncestors.find(
             (n) => n.type === "ExportNamedDeclaration"
           );
           let statement = exportNode ?? declarationNode;
@@ -277,6 +300,16 @@ export default createESLintRule({
             line,
             name,
           });
+        }
+      },
+
+      ExportNamedDeclaration: (exportNode) => {
+        // Collect top-level export statements
+        let ancestors = context.sourceCode.getAncestors(exportNode);
+        let isTopLevel = ancestors.every((n) => n.type === "Program");
+        if (isTopLevel) {
+          let line = exportNode.loc?.start.line ?? 0;
+          allTopLevelStatements.push({ statement: exportNode, line });
         }
       },
 

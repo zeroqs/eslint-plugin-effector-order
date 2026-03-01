@@ -1,10 +1,20 @@
 import type { TSESLint } from "@typescript-eslint/utils";
+import type { TSESTree } from "@typescript-eslint/types";
 
 import type { NormalizedConfig } from "./normalize-config";
 import type { UnitInfo } from "./validate-order";
 import type { UnitType } from "../types/config";
 
 interface Parameters {
+  /**
+   * All top-level statements in the file (including non-unit ones like destructured factories).
+   * Used to preserve statements that are not recognized as Effector units.
+   */
+  allTopLevelStatements: {
+    statement: TSESTree.Node;
+    line: number;
+  }[];
+
   /**
    * Source code text.
    */
@@ -28,6 +38,7 @@ interface Parameters {
  * @returns Fix function for ESLint or null if no fix needed.
  */
 export function generateFix({
+  allTopLevelStatements,
   sourceCode,
   config,
   units,
@@ -69,6 +80,26 @@ export function generateFix({
     groupedUnits.set(unit.type, group);
   }
 
+  // Determine the range of lines covered by known units
+  let firstUnit = units[0]!;
+  let lastUnit = units.at(-1)!;
+  let rangeStart = firstUnit.line;
+  let rangeEnd = lastUnit.line;
+
+  // Collect the set of statement nodes that are recognized as units
+  let knownStatementNodes = new Set<TSESTree.Node>(
+    units.map((u) => u.statement)
+  );
+
+  // Find statements in the range that are NOT recognized as Effector units
+  // These are things like `const { a, b } = someFactory(...)` — destructured declarations
+  let unknownStatements = allTopLevelStatements.filter(
+    (s) =>
+      s.line >= rangeStart &&
+      s.line <= rangeEnd &&
+      !knownStatementNodes.has(s.statement)
+  );
+
   // Build the fixed code
   let fixedLines: string[] = [];
   let previousType: UnitType | null = null;
@@ -96,19 +127,34 @@ export function generateFix({
     previousType = type;
   }
 
-  if (units.length === 0) {
-    return null;
+  // Append unknown statements (e.g. destructured factory results) at the end
+  if (unknownStatements.length > 0) {
+    if (previousType !== null && config.emptyLinesBetweenGroups > 0) {
+      for (let i = 0; i < config.emptyLinesBetweenGroups; i++) {
+        fixedLines.push("");
+      }
+    }
+    for (let unknown of unknownStatements) {
+      let text = sourceCode.getText(unknown.statement);
+      fixedLines.push(text);
+    }
   }
-
-  let firstUnit = units[0]!;
-  let lastUnit = units.at(-1)!;
 
   let firstStatement = firstUnit.statement;
   let lastStatement = lastUnit.statement;
 
+  // The actual last statement in the range (could be an unknown statement after the last unit)
+  let allStatementsInRange = [
+    ...units.map((u) => ({ statement: u.statement, line: u.line })),
+    ...unknownStatements,
+  ].sort((a, b) => a.line - b.line);
+
+  let lastStatementInRange =
+    allStatementsInRange.at(-1)?.statement ?? lastStatement;
+
   // Find the start of the first unit (including leading comments/whitespace)
   let firstToken = sourceCode.getFirstToken(firstStatement);
-  let lastToken = sourceCode.getLastToken(lastStatement);
+  let lastToken = sourceCode.getLastToken(lastStatementInRange);
 
   if (!firstToken || !lastToken) {
     return null;

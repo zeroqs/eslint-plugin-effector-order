@@ -1154,4 +1154,218 @@ describe("keep-units-order", () => {
       });
     });
   });
+
+  describe("destructured declarations", () => {
+    it("preserves destructured factory results when reordering", async () => {
+      await invalid({
+        output: dedent`
+          import { createDomain, createEffect, createEvent } from 'effector'
+
+          export const myDomain = createDomain()
+
+          export const submittedForm = myDomain.createEvent()
+
+          export const addOrUpdateUserFx = myDomain.createEffect()
+
+          export const {
+            $currentPermissions,
+            resetSelectedPermissions
+          } = permissionSelectionFactory({ domain: myDomain })
+        `,
+        code: dedent`
+          import { createDomain, createEffect, createEvent } from 'effector'
+
+          export const myDomain = createDomain()
+
+          export const addOrUpdateUserFx = myDomain.createEffect()
+          export const {
+            $currentPermissions,
+            resetSelectedPermissions
+          } = permissionSelectionFactory({ domain: myDomain })
+          export const submittedForm = myDomain.createEvent()
+        `,
+        errors: [
+          {
+            messageId: "incorrectOrder",
+          },
+        ],
+        options: [DEFAULT_CONFIG],
+      });
+    });
+
+    it("preserves destructured factory results mixed with multiple unit types", async () => {
+      await invalid({
+        output: dedent`
+          import { createDomain, createEffect, createEvent } from 'effector'
+
+          export const myDomain = createDomain()
+
+          export const submittedForm = myDomain.createEvent()
+
+          export const addOrUpdateUserFx = myDomain.createEffect()
+
+          export const {
+            $currentPermissions,
+            resetSelectedPermissions
+          } = permissionSelectionFactory({ domain: myDomain })
+        `,
+        code: dedent`
+          import { createDomain, createEffect, createEvent } from 'effector'
+
+          export const myDomain = createDomain()
+
+          export const addOrUpdateUserFx = myDomain.createEffect()
+          export const {
+            $currentPermissions,
+            resetSelectedPermissions
+          } = permissionSelectionFactory({ domain: myDomain })
+          export const submittedForm = myDomain.createEvent()
+        `,
+        errors: [
+          {
+            messageId: "incorrectOrder",
+          },
+        ],
+        options: [DEFAULT_CONFIG],
+      });
+    });
+
+    it("handles real-world code with destructured factory and multiple unit types", async () => {
+      await invalid({
+        code: dedent`
+          import { toast } from '@ff/ui-kit';
+          import { combine, createDomain, createEffect } from 'effector';
+          import { createGate } from 'effector-react';
+
+          import type { CreateUserForGroupPayload } from '@shared/types/permissionGroups/createUser';
+
+          import { router } from '@app/router';
+          import { $groupPermissionOptions } from '@models/common/groupPermissions';
+          import { $userInfo } from '@models/common/userSearch';
+          import { $groupPermissionInfo } from '@models/permissionGroups/group/info';
+          import { userService } from '@services/user/user';
+          import { permissionSelectionFactory } from '@shared/utils/factories/permissionSelectionFactory';
+
+          export const CreateUserGate = createGate();
+
+          export const createUserDomain = createDomain();
+
+          export const addOrUpdateUserFx = createUserDomain.createEffect(userService.addOrUpdateUser);
+
+          export const $initialPermissions = combine(
+            $userInfo,
+            $groupPermissionInfo,
+            (userInfo, groupPermissionInfo) => {
+              const currentGroupId = groupPermissionInfo ? [String(groupPermissionInfo.info.id)] : [];
+              const userGroupIds = userInfo?.groupPermissions?.map((gp) => String(gp.id)) ?? [];
+
+              return [...new Set([...currentGroupId, ...userGroupIds])];
+            }
+          );
+
+          export const {
+            $currentPermissions,
+            $selectedPermissions,
+            resetSelectedPermissions,
+            setSelectedPermissions
+          } = permissionSelectionFactory({
+            domain: createUserDomain,
+            $initialPermissions
+          });
+          export const submittedFormForGroup = createUserDomain.createEvent<CreateUserForGroupPayload>();
+
+          export const navigateBackFx = createUserDomain.createEffect(() => {
+            return router.navigate(-1);
+          });
+
+          export const showUserCreateSuccessToastFx = createEffect(() => {
+            toast('Пользователь успешно создан', {
+              type: 'success',
+              position: 'top-right'
+            });
+          });
+
+          export const showUserCreateFailedToastFx = createEffect(() => {
+            toast('Не удалось создать пользователя', {
+              type: 'danger',
+              position: 'top-right'
+            });
+          });
+
+          export const $createUserForGroup = combine({
+            formPending: addOrUpdateUserFx.pending,
+            groupPermissionOptions: $groupPermissionOptions
+          });
+        `,
+        output: dedent`
+          import { toast } from '@ff/ui-kit';
+          import { combine, createDomain, createEffect } from 'effector';
+          import { createGate } from 'effector-react';
+
+          import type { CreateUserForGroupPayload } from '@shared/types/permissionGroups/createUser';
+
+          import { router } from '@app/router';
+          import { $groupPermissionOptions } from '@models/common/groupPermissions';
+          import { $userInfo } from '@models/common/userSearch';
+          import { $groupPermissionInfo } from '@models/permissionGroups/group/info';
+          import { userService } from '@services/user/user';
+          import { permissionSelectionFactory } from '@shared/utils/factories/permissionSelectionFactory';
+
+          export const CreateUserGate = createGate();
+
+          export const createUserDomain = createDomain();
+
+          export const submittedFormForGroup = createUserDomain.createEvent<CreateUserForGroupPayload>();
+
+          export const addOrUpdateUserFx = createUserDomain.createEffect(userService.addOrUpdateUser);
+          export const navigateBackFx = createUserDomain.createEffect(() => {
+            return router.navigate(-1);
+          });
+          export const showUserCreateSuccessToastFx = createEffect(() => {
+            toast('Пользователь успешно создан', {
+              type: 'success',
+              position: 'top-right'
+            });
+          });
+          export const showUserCreateFailedToastFx = createEffect(() => {
+            toast('Не удалось создать пользователя', {
+              type: 'danger',
+              position: 'top-right'
+            });
+          });
+
+          export const $initialPermissions = combine(
+            $userInfo,
+            $groupPermissionInfo,
+            (userInfo, groupPermissionInfo) => {
+              const currentGroupId = groupPermissionInfo ? [String(groupPermissionInfo.info.id)] : [];
+              const userGroupIds = userInfo?.groupPermissions?.map((gp) => String(gp.id)) ?? [];
+
+              return [...new Set([...currentGroupId, ...userGroupIds])];
+            }
+          );
+          export const $createUserForGroup = combine({
+            formPending: addOrUpdateUserFx.pending,
+            groupPermissionOptions: $groupPermissionOptions
+          });
+
+          export const {
+            $currentPermissions,
+            $selectedPermissions,
+            resetSelectedPermissions,
+            setSelectedPermissions
+          } = permissionSelectionFactory({
+            domain: createUserDomain,
+            $initialPermissions
+          });
+        `,
+        errors: [
+          {
+            messageId: "incorrectOrder",
+          },
+        ],
+        options: [DEFAULT_CONFIG],
+      });
+    });
+  });
 });
